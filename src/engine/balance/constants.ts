@@ -30,6 +30,9 @@ export const LIMIT = {
 // 零氪可持续主要依靠签到 + 成就 + 正常游玩产出。
 export const DAILY_REWARD_COINS = 10;
 
+// 离线回归封顶：最多推演 8 游戏小时，超出部分按 8 小时结算。Web 与小游戏端共用，避免两端口径不一致
+export const MAX_OFFLINE_GAME_SECONDS = 8 * 60 * 60;
+
 export const STARTER_FISH = [
   { id: 'f1', name: '孔雀鱼' },
   { id: 'f2', name: '红绿灯' },

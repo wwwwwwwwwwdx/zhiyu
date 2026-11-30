@@ -360,6 +360,14 @@ export function createEngine(initial?: PersistedState): Engine {
       return { ok: true };
     },
 
+    // 金额与资格由调用方（云函数）裁定，引擎不做每日限次判断
+    grantCoins(amount, reason) {
+      if (!Number.isFinite(amount) || amount <= 0) return fail('发放金额无效');
+      coins += amount;
+      eventBus.emit(`${reason}：${amount} 金币`);
+      return { ok: true };
+    },
+
     advance(realDtSeconds: number) {
       const gameTicks = Math.max(1, Math.round((realDtSeconds * TIME_SCALE) / TICK_SECONDS));
       for (let i = 0; i < gameTicks; i += 1) tick();

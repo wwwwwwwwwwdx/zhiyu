@@ -9,7 +9,7 @@ import { fishTier, plantTier, CARD_TIERS, LIMITED_CARDS } from '../../engine/bal
 import { ACHIEVEMENT_CATALOG } from '../../engine/progression/achievements';
 import { PAID_PRODUCT_CATALOG } from '../../engine/balance/paidShop';
 import { MockPaymentGateway } from '../../payment/MockPaymentGateway';
-import { TIME_SCALE, LIMIT } from '../../engine/balance/constants';
+import { TIME_SCALE, LIMIT, MAX_OFFLINE_GAME_SECONDS } from '../../engine/balance/constants';
 import {
   saveGame, loadGame, CorruptedSaveError, backupCorruptedSave, resetSaveDatabase,
 } from '../../persistence/saveRepository';
@@ -35,7 +35,6 @@ const BEHAVIOR_TEXT: Record<string, string> = {
   hiding: '躲进了水草',
   sick: '状态不佳',
 };
-const MAX_OFFLINE_GAME_SECONDS = 8 * 60 * 60; // 离线推演封顶 8 游戏小时
 const AUTOSAVE_MS = 15000;
 // 礼遇商品没有 3D 模型，用专门的插画图标；其余商品缩略图由 glb 离屏渲染得到
 const GIFT_ICONS: Record<string, string> = {

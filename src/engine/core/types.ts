@@ -207,6 +207,8 @@ export interface Engine {
   setEnvironment(environmentId: string): CommandResult;
   setTankShape(shapeId: string): CommandResult;
   purchaseProduct(productId: string, gateway: PaymentGateway): Promise<CommandResult>;
+  // 外部发放金币（签到、激励视频）。是否允许发放由服务端判定，引擎只负责入账
+  grantCoins(amount: number, reason: string): CommandResult;
   advance(realDtSeconds: number): Snapshot;
   getSnapshot(): Snapshot;
   // 消费一次待展示事件；事件只在 UI 刷新点统一取出，读快照不会清空事件

@@ -1,0 +1,9 @@
+{
+  "name": "player",
+  "version": "1.0.0",
+  "description": "知鱼玩家服务：ping / save / checkin / adGrant",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "^4.0.2"
+  }
+}

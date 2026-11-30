@@ -1,8 +1,10 @@
 # 微信小游戏端技术方案
 
-> 状态：草稿 ｜ 日期：2026-11-30 ｜ 关联：[01-platform-research.md](01-platform-research.md)
+> 状态：草稿 ｜ 日期：2026-11-30 ｜ 关联：[01-platform-research.md](01-platform-research.md) · [05-stack-decision.md](05-stack-decision.md)
 >
 > 前提：主体为个人；形态为小游戏；变现走 IAA（签到 + 广告），不接内购。
+>
+> **2026-11-30 技术栈变更：** 用户已确认选 A = Cocos Creator 3.8 LTS（见 05）。本文 §1 的 `render` 行、§2 目录结构、§7 界面方案（canvas 自绘）、§8 资源表、§9 里程碑 M2/M3、§10 风险 R4 中的 three/canvas 表述均为**初稿遗留**，已由 03（Cocos 版本）与 05 取代；阅读时以那两份为准。本文仍然有效的是：变现口径、账号与数据的权威边界、签到与经济设计、商店结构、Q1–Q4 的决策建议。
 
 ---
 

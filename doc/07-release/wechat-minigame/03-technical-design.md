@@ -1,8 +1,8 @@
 # 微信小游戏端技术设计（实现级）
 
-> 状态：草稿，**前提已变更** ｜ 日期：2026-11-30 ｜ 关联：[01-platform-research.md](01-platform-research.md) · [02-architecture-plan.md](02-architecture-plan.md) · [04-design-review.md](04-design-review.md) · [05-stack-decision.md](05-stack-decision.md)
+> 状态：草稿，**已按选 A（Cocos Creator 3.8 LTS）重写渲染/UI/构建章节** ｜ 日期：2026-11-30 ｜ 关联：[01-platform-research.md](01-platform-research.md) · [02-architecture-plan.md](02-architecture-plan.md) · [04-design-review.md](04-design-review.md) · [05-stack-decision.md](05-stack-decision.md)
 >
-> **2026-11-30 变更说明：** 用户决定小游戏端技术栈以小程序最佳匹配为准，不再强制复用 Web 渲染层。本文 §3（分层）、§5（渲染接入）、§7（canvas UI）、§11（构建管线）建立在「复用现有 `Renderer`」的前提上，**已作废**，由 [05-stack-decision.md](05-stack-decision.md) 取代，待技术栈确认后重写。§4（平台层接口）、§6.3（前后台切换）、§8（存档同步）、§9（云函数）、§10（广告）、§12-14（测试、可观测性、防作弊边界）与引擎无关，**仍然有效**。
+> **2026-11-30 变更说明：** 用户已确认小游戏端选 A = Cocos Creator 3.8 LTS（见 [05-stack-decision.md](05-stack-decision.md)）。本文已按选 A 重写 §1、§2、§3、§4、§5、§6、§7、§11、§12、§15、§16：渲染与 UI 由 Cocos 承接，`src/render` 不进小游戏包、Web 端零改动。§8、§9、§10、§13、§14 以及与引擎无关的 §4 接口、§6.3 保持原样。未核实的点按 05 §6 的 U 编号标注。
 >
 > 本文定位：02 回答「做什么、为什么这样取舍」，本文回答「具体怎么实现」——模块边界、接口契约、启动时序、云函数签名、构建管线、测试策略。开发时以本文为准；与 02 冲突处以本文为准（差异已在 04 评审记录中列出）。
 
@@ -30,12 +30,14 @@
 
 | 术语 | 含义 |
 |---|---|
-| `engine` | `src/engine/`，纯 TS 模拟引擎，无平台依赖 |
-| `render` | `src/render/`，three.js 渲染层 |
-| `RenderHost` | 本文新增：渲染层访问平台能力的唯一出口 |
-| `platform` | 本文新增：`src/platform/`，存储/请求/资源/时钟/登录/奖励的接口与实现 |
-| 外壳 | 平台相关的启动与 UI 代码：Web 为 `src/app/`，小游戏为 `src/game/` |
-| 上屏画布 | 小游戏里唯一显示到屏幕的 Canvas，由首次 `wx.createCanvas()` 返回 |
+| `engine` | `src/engine/`，纯 TS 模拟引擎，无平台依赖；小游戏端通过 workspace 或构建期同步接入 Cocos 工程 **[未核实 U14]** |
+| `render` | `src/render/`，three.js 渲染层，**仅 Web 端使用，不进小游戏包** |
+| `platform` | `src/platform/`，存储/请求/资源/时钟/登录/奖励的接口与实现 |
+| 外壳 | 平台相关的启动与 UI 代码：Web 为 `src/app/`，小游戏为 Cocos 工程 `assets/` |
+| 上屏画布 | 小游戏里唯一显示到屏幕的 Canvas，**由 Cocos 引擎创建与管理**，业务代码不直接调用 `wx.createCanvas()` |
+| Cocos 场景 / 组件脚本 | 小游戏端的场景（`.scene`）与挂在节点上的 TS 组件脚本（`assets/scripts/`），承载渲染与 UI 逻辑 |
+| Asset Bundle | Cocos 的资源分包单位；勾选「小游戏分包」后由构建发布自动生成 `game.json` 的 `subpackages`（见 05 §3） |
+| 构建发布 | Cocos Creator 的构建流程，产出小游戏目录 `game/`；命令行可集成性 **[未核实 U17]** |
 | `PersistedState` | 现有存档结构，`CURRENT_SAVE_VERSION = 10` |
 
 ---
@@ -57,26 +59,30 @@
 grantCoins(amount: number, reason: string): void;   // amount > 0，发事件 `${reason}：${amount} 金币`
 ```
 
-### 2.2 渲染层与浏览器耦合的具体位置
+### 2.2 渲染层的归属：`src/render` 整体不进小游戏包
 
-对 `src/render` 做精确 grep，浏览器 API 共 21 处，归类如下：
+选 A 后**不复用现有 `Renderer`**：小游戏端的 3D 与 UI 全部在 Cocos 内重建。原先「复用 Renderer 要替换 8 类、约 15 个浏览器 API 调用点」的论证不再适用——那些调用点全部留在 Web 端，Web 渲染层**零改动**；Cocos 引擎自身消化了无 DOM 的小游戏环境，我们不再写 `RenderHost`，也不引入 `three-platformize`。
 
-| 类别 | 位置 | 用途 | 适配方式 |
-|---|---|---|---|
-| 容器尺寸 | `Renderer` 构造函数、`resize()`：`container.clientWidth/Height`、`appendChild(domElement)` | WebGL 上下文挂载与尺寸 | 改为 `RenderHost.size` + `host.canvas` |
-| 像素比 | `Renderer.ts:156/1928/1949`：`window.devicePixelRatio` | 像素比上限 | `host.pixelRatio` |
-| 离屏画布 | `Renderer.ts` 244/331/365/399/458/782：`document.createElement('canvas')` ×6 | 程序化纹理（气泡、光束、图标等） | `host.createCanvas()` |
-| 图片加载 | `Renderer.ts:135` `new THREE.TextureLoader()`；`:1016` `new Image()` | 背景图、皮肤图 | `host.loadTexture(path)` |
-| 模型加载 | `ModelLoader.ts`：`new GLTFLoader()`（内部走 FileLoader/XHR） | glb 加载 | `host.loadModel(path)`，见 §5.3 |
-| 帧循环 | `Renderer.start()`：`performance.now()`、`requestAnimationFrame` | 主循环 | `host.now()`、`host.raf(cb)` |
-| 指针输入 | `CameraController.ts`：`window.addEventListener('pointermove/pointerup')` ×4 | 视角拖拽 | `host.onPointer(cb)` |
-| 录屏 | `CanvasRecorder.ts`：`MediaRecorder`、`URL.createObjectURL`、`document.createElement('a')` | 一键录屏 | 小游戏端不提供该能力，外壳层禁用入口 |
+| 原耦合类别 | 选 A 后的归属 |
+|---|---|
+| 容器尺寸 / 像素比 | 由 Cocos 引擎与 `view` 相关设置管理（见 §5.4） |
+| 离屏画布（程序化纹理） | 按 Cocos 方式在组件脚本 / Effect 中重做，不搬 `document.createElement('canvas')` |
+| 图片与模型加载 | 由 Cocos 资源系统与编辑器导入 glb 承接（见 §5.2，U15） |
+| 帧循环 / 指针输入 | Cocos 引擎主循环与 UI 事件（见 §7） |
+| 录屏 | 小游戏端不提供该能力，入口禁用 |
 
-**结论：** `Renderer` 的改动面不是「换一个资源加载入口」，而是构造函数签名 + 上表 8 类共约 15 个调用点。全部是机械替换，但确实会改到 Web 端共享文件——回归面就是这 15 个点。
+**结论：** `src/render` 不进小游戏包；不存在对 Web 共享渲染文件的改造，因此没有 Web 渲染回归面。
 
-### 2.3 渲染管线的移动端风险点
+### 2.3 Cocos 方案下的移动端渲染风险点
 
-`Renderer` 构造函数里一次性建立了：`WebGLRenderer({antialias})` + `PCFSoftShadowMap` + `PMREMGenerator.fromScene(RoomEnvironment)` + `EffectComposer`（`HalfFloatType` 渲染目标、`samples: 4` MSAA）+ `UnrealBloomPass` + `OutputPass`。桌面端这是画质基线，在低端手机上这是首帧时间和帧率的主要来源。现有 `setQuality(tier)` 已支持关闭后期并降像素比，小游戏端默认档位策略见 §5.5。
+引擎品牌不决定帧率，渲染路径决定。以下四条在选 A 后**同样要执行**（见 05 §4 的移动优先原则）：
+
+| 风险点 | 做法 |
+|---|---|
+| 无桌面后期管线 | 不把 `EffectComposer` / `UnrealBloomPass` / `PMREM` 搬到小游戏；Cocos 后处理（含 Bloom）的移动端可用性 **[未核实 U16]** |
+| 像素比上限 | 限制在 1–1.5，不跟随设备像素比无上限放大 |
+| 透明层叠 | 控制半透明层数与重叠面积，避免过绘制 |
+| 鱼群合批 | 用 Cocos 的合批 / 实例化能力渲染鱼群，避免每条鱼一个 draw call |
 
 ### 2.4 现有经济逻辑的事实
 
@@ -88,35 +94,36 @@ grantCoins(amount: number, reason: string): void;   // amount > 0，发事件 `$
 ## 3. 分层与依赖规则
 
 ```
-            ┌──────────────┐   ┌──────────────┐
-   外壳     │  src/app/    │   │  src/game/   │      Web 外壳(React+DOM)  /  小游戏外壳(canvas UI)
-            └──────┬───────┘   └──────┬───────┘
-                   │      │            │
-            ┌──────▼───────▼────────────▼───────┐
-   共享     │  src/render/  (three)             │      通过 RenderHost 访问平台
-            │  src/engine/  (纯 TS)             │      不访问任何平台
-            │  src/persistence/migrate.ts       │      存档校验与迁移，纯 TS
-            └──────────────┬────────────────────┘
-                           │ 类型
-            ┌──────────────▼────────────────────┐
-   平台     │  src/platform/types.ts            │      接口：Storage / Http / AssetSource / Clock / Auth / RewardGate / RenderHost
-            │  src/platform/web/                │      浏览器实现
-            │  src/platform/minigame/           │      wx 实现
-            └───────────────────────────────────┘
+            ┌──────────────┐   ┌──────────────────────────┐
+   外壳     │  src/app/    │   │  Cocos 工程 assets/      │   Web 外壳(React+DOM) / 小游戏外壳(Cocos 场景+组件脚本)
+            └──────┬───────┘   └────────────┬─────────────┘
+                   │                        │
+            ┌──────▼───────▼────────────────▼───────┐
+   共享     │  src/engine/  (纯 TS)                 │   不访问任何平台，两端复用
+            │  src/persistence/migrate.ts           │   存档校验与迁移，纯 TS
+            └──────────────┬────────────────────────┘
+                           │ 类型 / import（workspace 或构建期同步，U14）
+            ┌──────────────▼────────────────────────┐
+   平台     │  src/platform/types.ts                │   Storage / Rpc / AssetSource / Clock / Session / SessionProvider / RewardGate
+            │  src/platform/web/                    │   浏览器实现
+            │  src/platform/minigame/               │   wx 实现
+            └───────────────────────────────────────┘
 ```
+
+Web 侧另有 `src/render/`（three.js），**只被 `src/app/` 引用，不进小游戏包**；小游戏侧的渲染与 UI 在 Cocos 工程 `assets/` 内实现，不经过 `src/render/`。
 
 依赖方向只能向下。强制的边界规则：
 
 | 规则 | 范围 | 强制方式 |
 |---|---|---|
 | R-A：禁止出现 `document`、`window`、`localStorage`、`indexedDB`、`navigator`、`fetch`、`requestAnimationFrame`、`performance`、`new Image` | `src/engine/**`、`src/platform/types.ts` | `tests/boundaries.test.ts` 扫描源码 |
-| R-B：`src/render/**` 中上述标识符只允许出现在 `renderHost.ts`（类型文件）里 | `src/render/**` | 同上 |
+| R-B：Cocos 工程通过 npm workspace 或构建期同步引用 `src/engine`，**禁止复制引擎源码副本** | Cocos 工程 `assets/scripts/` 与 `src/engine/` | 目录约定 + 代码评审；`tests/boundaries.test.ts` 扫描是否出现引擎副本 **[未核实 U14]** |
 | R-C：`src/platform/minigame/**` 之外不得出现 `wx.` | 全部 `src/` | 同上 |
-| R-D：`src/game/**` 不得 import `src/app/**`，反之亦然 | 两侧外壳 | 同上 |
+| R-D：Cocos 工程 `assets/scripts/**` 不得 import `src/app/**`，反之亦然 | 两侧外壳 | 同上 |
 
 不引入 ESLint 作为新依赖；用 vitest 做一次源码文本扫描即可，零成本且随 `npm test` 跑。
 
-> R-B 是在 RenderHost 改造**完成后**才成立的规则，改造期间作为红灯挂在测试里提醒。
+> R-B 的可行性——`src/engine` 能否作为 workspace 包被 Cocos 脚本直接 `import`，还是必须同步拷贝到 `assets/scripts/engine/`——待建工程时 spike 验证（U14，见 05 §6）。
 
 ---
 
@@ -167,28 +174,6 @@ export type RewardSlot = 'checkin-makeup' | 'coin-boost';
 export type RewardOutcome = 'completed' | 'skipped' | 'unavailable';
 ```
 
-`RenderHost` 单独放在 `src/render/renderHost.ts`（因为它的类型要引用 three 的 `Texture`/`Group`，不该让 `platform/types.ts` 依赖 three）：
-
-```ts
-// src/render/renderHost.ts
-import type * as THREE from 'three';
-
-export interface RenderHost {
-  canvas: HTMLCanvasElement | object;        // WebGL 上下文挂载的画布
-  readonly size: { width: number; height: number };
-  readonly pixelRatio: number;
-  createCanvas(): CanvasLike;                  // 离屏 2D 画布
-  loadTexture(path: string): Promise<THREE.Texture>;
-  loadModel(path: string): Promise<{ group: THREE.Group; animations: THREE.AnimationClip[] }>;
-  now(): number;
-  raf(cb: (nowMs: number) => void): () => void; // 返回取消函数
-  onResize(cb: () => void): () => void;
-  onPointer(cb: (e: PointerEvent) => void): () => void; // { type: 'down'|'move'|'up', x, y }
-  onHide(cb: () => void): () => void;
-  onShow(cb: () => void): () => void;
-}
-```
-
 ### 4.2 Web 实现（`src/platform/web/`）
 
 | 接口 | 实现 | 说明 |
@@ -198,7 +183,6 @@ export interface RenderHost {
 | `AssetSource` | `resolve(p) => '/' + p`（与 `vite base` 一致） | 与现状相同 |
 | `SessionProvider` | `init()` → `{ userId: null, online: false }` | |
 | `RewardGate` | `supported() => false`，`play()` → `'unavailable'` | Web 端不展示任何看广告入口 |
-| `RenderHost` | 包装现有 `container: HTMLElement` | 见 §5.1 |
 
 ### 4.3 小游戏实现（`src/platform/minigame/`）
 
@@ -206,133 +190,93 @@ export interface RenderHost {
 |---|---|---|---|
 | `StorageAdapter` | 同步 API 包 Promise；单 key ≤ 1M，总量 10M | `wx.setStorageSync` 等 | 已核实容量 |
 | `RpcAdapter` | `wx.cloud.callFunction({ name, data })` | `wx.cloud.init({ env })` 在启动时调用一次 | 已核实云函数可注入 openid |
-| `AssetSource` | 主包文件返回 `'/models/...'`；分包文件先 `wx.loadSubpackage({ name })` 再返回 | `wx.loadSubpackage` | 已核实 API 存在；分包内仅放资源是否被接受 **[未核实 U9]** |
+| `AssetSource` | 主包文件返回 `'/models/...'`；分包文件先 `wx.loadSubpackage({ name })` 再返回 | `wx.loadSubpackage` | 已核实 API 存在；分包内仅放资源是否被接受 **[未核实，见 05 §3 移交的开放问题]** |
 | `SessionProvider` | 启动时调用一次 `ping` 云函数：成功 → `online: true, userId: <openid>`；失败 → 离线态 | — | |
 | `RewardGate` | `wx.createRewardedVideoAd({ adUnitId })`，`onClose(res => res.isEnded)` | 同左 | 已核实：单例、每人每日有限次、需先判断是否拉取成功 |
-| `RenderHost` | 见 §5.2 | | |
 
 **不引入 `weapp-adapter`。** 原因：它启动时会自动调用一次 `wx.createCanvas()` 占走唯一的上屏画布，与我们自己管理画布的方案冲突；且其模拟不完整，出问题时多一层黑盒。
 
 ---
 
-## 5. 渲染接入
+## 5. 渲染接入（Cocos Creator 3.8 LTS）
 
-### 5.1 `Renderer` 改造方式
+### 5.1 场景与组件脚本重建
 
-构造函数由 `new Renderer(container: HTMLElement)` 改为 `new Renderer(host: RenderHost)`。Web 外壳传 `createWebRenderHost(container)`，行为与现在完全一致。
+3D 场景与小游戏 UI 全部在 Cocos 内重建：现有 `src/render` 的鱼模型、水草、水体、背景按 Cocos 的节点 / 组件脚本方式重做。视觉特效用 Cocos 的 Effect / Tween / 动画系统重写，**不是搬运** three 的 `ShaderMaterial`、`EffectComposer` 或现成 GLSL（见 05 §4 的前提：动效与视觉用 Cocos 的方式重做）。
 
-逐点替换规则（对应 §2.2 表）：
+`src/render` **不进小游戏包**，Web 端渲染层**零改动**：小游戏端不 import `src/render/**`，Web 端也不因小游戏需求改任何渲染文件。渲染相关的共享部分只剩 §3 的 `src/engine`（纯 TS）。
 
-| 现有代码 | 改为 |
+### 5.2 模型与资源导入
+
+| 项 | 做法 |
 |---|---|
-| `new THREE.WebGLRenderer({ antialias: true })` + `container.appendChild(domElement)` | `new THREE.WebGLRenderer({ canvas: host.canvas, antialias: true })` |
-| `container.clientWidth / clientHeight` | `host.size.width / height` |
-| `window.devicePixelRatio`（3 处） | `host.pixelRatio` |
-| `document.createElement('canvas')`（6 处） | `host.createCanvas()` |
-| `new THREE.TextureLoader().load(url)` | `host.loadTexture(url)` |
-| `new Image()`（背景预加载） | `host.loadTexture(url)` |
-| `loadModel(url)` 内部 `new GLTFLoader()` | `host.loadModel(url)` |
-| `performance.now()` / `requestAnimationFrame` | `host.now()` / `host.raf()` |
-| `CameraController` 的 `window.addEventListener('pointer*')` | `host.onPointer()` |
-| `window.addEventListener('resize')` | `host.onResize()` |
+| 模型来源 | Blender → glb，用 Cocos Creator 编辑器导入到 `assets/`，由组件脚本加载资源 |
+| 导入完整性 | 材质、顶点色、动画是否完整保留 **[未核实 U15]**，建工程时用一个现有鱼 glb 验证 |
+| 资源分包 | 首屏必需资源进主包；其余鱼、水草、装备、背景放 Asset Bundle，勾选「小游戏分包」后由构建发布生成 `game.json` 的 `subpackages`（见 §11.4） |
+| 纹理 | 随 glb 导入或在编辑器内配置；不复用 `src/render` 的程序化离屏画布纹理 |
 
-`CanvasRecorder` 不改：它只被 `src/app/` 调用，小游戏外壳不 import 它。
+### 5.3 移动优先渲染原则
 
-### 5.2 小游戏 `RenderHost` 的关键实现
+Cocos 自带的合批、资源释放工具是现成的，但**帧率取决于渲染路径，不取决于引擎品牌**。以下为小游戏端默认约束（见 05 §4）：
 
-```ts
-// src/platform/minigame/renderHost.ts（要点）
-const canvas = wx.createCanvas();            // 必须是进程内第一次调用 → 上屏画布
-// 任何其他模块在此之前调用 wx.createCanvas() 都会拿走上屏画布，因此 game/main.ts 第一行就创建它
-```
-
-| 能力 | 实现 | 备注 |
-|---|---|---|
-| `size` / `pixelRatio` | 启动时 `wx.getWindowInfo()` 取 `windowWidth/Height/pixelRatio`，`wx.onWindowResize` 更新 | 具体字段名以当前基础库文档为准 **[未核实 U10]** |
-| `createCanvas()` | `wx.createCanvas()`（首次之后即离屏） | 已核实 |
-| `now()` / `raf()` | `Date.now()` / 全局 `requestAnimationFrame` | 小游戏运行时提供全局 `requestAnimationFrame` **[未核实 U10]**；否则用 `wx.setPreferredFramesPerSecond` + canvas 帧回调替代 |
-| `onHide/onShow` | `wx.onHide` / `wx.onShow` | 用于离线结算，见 §6.3 |
-| `onPointer` | `wx.onTouchStart/Move/End`，`changedTouches[0]` 坐标归一到 CSS 像素 | |
-
-### 5.3 模型与纹理加载：绕开 XHR
-
-three 原生的 `GLTFLoader.load()` 与 `TextureLoader.load()` 底层依赖 `fetch`/`XMLHttpRequest`/`document.createElementNS('img')`，在小游戏里都没有原生对应物，靠适配层补齐最容易出问题。本设计不走这条路：
-
-```ts
-// 模型：读文件 → parse，完全不经过 FileLoader
-const fs = wx.getFileSystemManager();
-const buf = fs.readFileSync(path) as ArrayBuffer;        // 包内文件用绝对路径 '/models/fish/guppy.glb'
-loader.parse(buf, '', (gltf) => resolve(toLoaded(gltf)), reject);
-
-// 纹理：wx.createImage 替代 <img>
-const img = wx.createImage();
-img.onload = () => { const t = new THREE.Texture(img); t.needsUpdate = true; resolve(t); };
-img.src = path;
-```
-
-前提：现有 glb 均为单文件、无外链纹理、未用 Draco/meshopt 压缩（已核实：程序化生成，单色材质，约 190KB/条）。因此 `parse` 路径足够，不依赖 `WXWebAssembly`。
-
-### 5.4 three 版本策略
-
-| 项 | 决定 |
+| 约束 | 做法 |
 |---|---|
-| 源码 import | 两端统一 `import * as THREE from 'three'`，不在源码里区分平台 |
-| 构建期解析 | Web：`three@0.169.0` 原包。小游戏：通过 vite `resolve.alias` 把 `three` 指向平台化构建（`three-platformize` 或等价方案） |
-| 版本一致性 | **优先让小游戏端用与 Web 相同的 0.169.0**（`three-platformize` 文档声明支持自定义 three 版本 **[未核实 U11]**）。若 spike 证明不行，**不**为迁就小游戏而降级 Web 的 three，改为评估 `threejs-miniprogram` 的功能裁剪是否可接受，并把差异记录到 ADR |
-| `examples/jsm` 引用 | `EffectComposer/UnrealBloomPass/OutputPass/RoomEnvironment/GLTFLoader` 均需在平台化构建中可用；spike 必须逐个验证 **[未核实 U12]** |
+| 无桌面后期管线 | 不搬 `EffectComposer` / `UnrealBloomPass` / `PMREM`；Cocos 后处理（含 Bloom）的移动端可用性 **[未核实 U16]** |
+| 像素比上限 | 控制在 1–1.5 |
+| 透明层叠 | 控制半透明层数与重叠面积；玻璃、水体等效果优先用少层实现 |
+| 鱼群合批 | 用 Cocos 的合批 / 实例化能力，避免每条鱼一次 draw call |
 
-这是整个项目**最大的单点技术风险**：如果平台化 three 不能跑现有后期管线，渲染层就要为小游戏写第二套降级实现，复用比例会从「大部分」跌到「仅引擎」。
+### 5.4 画质档位默认值
 
-### 5.5 画质档位默认值
-
-小游戏端默认档位由首帧耗时与 `wx.getDeviceInfo().benchmarkLevel`（若可用）决定，首版简化为：
+小游戏端默认档位由首帧耗时与真实帧率决定（不依赖未经核实的设备分级字段），首版简化为：
 
 | 档位 | 触发 | 像素比上限 | 后期 |
 |---|---|---|---|
-| low | **默认**，首版所有设备都从 low 起步 | 1 | 关闭 Bloom，仍走 `OutputPass` 做色调映射 |
-| medium | 自动升档：连续 10 秒 fps ≥ 50 且首帧 < 400ms（复用现有 `PerformanceMonitor` 的采样） | 1.5 | Bloom 开 |
-| high | 仅用户在设置页手动选择 | 2 | Bloom 开 |
+| low | **默认**，首版所有设备都从 low 起步 | 1 | 关闭后期；Cocos 后处理开关可用性 **[未核实 U16]** |
+| medium | 自动升档：连续 10 秒 fps ≥ 50 且首帧 < 400ms | 1.5 | 若 U16 验证可用，开 Bloom |
+| high | 仅用户在设置页手动选择 | 1.5 | 同上 |
 
-曾考虑用 `wx.getDeviceInfo().benchmarkLevel` 预设档位，但该字段的可用范围与分级含义**未经核实**，首版不依赖它，改用真实帧率驱动升档——这也是现有 `tierFromFps` 的逻辑，两端一致。
-
-`PMREMGenerator` 环境贴图在 low 档改为低分辨率（`fromScene` 第二参数不变，但渲染目标尺寸减半），具体以 spike 的首帧数据为准。
+像素比上限通过 Cocos `view` 相关设置控制，帧率用 `game.setFrameRate`（具体 API 细节 **[未核实 U16]**）。升档采样在 Cocos 主循环里实现，判定阈值沿用上表。
 
 ---
 
-## 6. 小游戏外壳 `src/game/`
+## 6. 小游戏外壳（Cocos 工程）
 
 ### 6.1 模块
 
 ```
-src/game/
-├─ main.ts              入口：创建上屏画布 → 初始化 platform → 启动 App
-├─ App.ts               生命周期、场景切换、主循环
-├─ scenes/              TankScene / ShopScene / CollectionScene / SettingsScene / CheckinScene
-├─ ui/                  canvas UI 框架（§7）
-├─ state/               从 engine Snapshot 派生视图模型（纯函数，可测）
-└─ sync/                存档同步状态机（§8.3）
+assets/
+├─ scripts/
+│  ├─ boot.ts           首个场景 onLoad 里的启动逻辑（§6.2）
+│  ├─ scenes/           BootScene / TankScene / ShopScene / CollectionScene / SettingsScene / CheckinScene
+│  ├─ ui/               Cocos UI 组件脚本（§7）
+│  ├─ state/            从 engine Snapshot 派生视图模型（纯函数，可测）
+│  └─ sync/             存档同步状态机（§8.3）
+├─ resources/           主包资源（首屏必需）
+└─ bundles/             Asset Bundle：鱼、水草、装备、背景（勾选「小游戏分包」）
 ```
+
+`src/engine` 不复制到 `assets/scripts/`：通过 npm workspace 或构建期同步引用 **[未核实 U14]**。其余平台能力统一走 `src/platform/`（§4），Cocos 脚本只做启动、场景切换与数据绑定。
 
 ### 6.2 启动时序
 
 ```
-main()
- 1. canvas = wx.createCanvas()                必须第一步，拿走上屏画布
- 2. host = createMinigameRenderHost(canvas)
- 3. wx.cloud.init({ env })                    同步且廉价，必须先于任何 callFunction；失败不阻塞
- 4. session = await platform.session.init()   调 ping 云函数，超时 2s 视为离线
- 5. localSave = storage.read('save')          同步 API，包 Promise
- 6. if online: cloudSave = rpc('save', { action: 'pull' })   超时 3s 放弃，用本地
- 7. envelope = resolveState(localEnvelope, cloudSave)         见 §8.3
- 8. state = migrate(envelope.state)           复用 src/persistence/migrate.ts
- 9. engine = createEngine(state)
-10. offline = await engine.fastForwardAsync(min((now - state.savedAt) * TIME_SCALE, MAX_OFFLINE_GAME_SECONDS))
+Cocos 引擎启动
+ 1. 首个场景 onLoad：boot.ts 初始化 platform（src/platform/minigame）
+ 2. wx.cloud.init({ env })                    同步且廉价，必须先于任何 callFunction；失败不阻塞
+ 3. session = await platform.session.init()   调 ping 云函数，超时 2s 视为离线
+ 4. localSave = storage.read('save')          同步 API，包 Promise
+ 5. if online: cloudSave = rpc('save', { action: 'pull' })   超时 3s 放弃，用本地
+ 6. envelope = resolveState(localEnvelope, cloudSave)         见 §8.3
+ 7. state = migrate(envelope.state)           复用 src/persistence/migrate.ts
+ 8. engine = createEngine(state)
+ 9. offline = await engine.fastForwardAsync(min((now - state.savedAt) * TIME_SCALE, MAX_OFFLINE_GAME_SECONDS))
     ↑ 与 Web 的 TankPage 一致：用让出主线程的异步版，避免手机上长时间阻塞首帧
-11. renderer = new Renderer(host); renderer.start(loop)
-12. 进入 TankScene；签到弹层按 §9 规则决定是否出现
+10. 切换 / 加载主场景（TankScene），把 Snapshot 绑定到 Cocos UI（§7）
+11. 签到弹层按 §9 规则决定是否出现
 ```
 
-步骤 4、6 的网络等待都有超时，**启动不依赖网络**。首屏资源全部在主包内。
+步骤 3、5 的网络等待都有超时，**启动不依赖网络**。首屏资源全部在主包内。
 
 `MAX_OFFLINE_GAME_SECONDS`（8 游戏小时）目前是 `src/app/pages/TankPage.tsx:38` 的模块常量。两端必须用同一个值，因此把它上提到 `src/engine/balance/constants.ts`（它是规则，不是 UI），Web 改为 import。这是 T2 的一部分。
 
@@ -347,48 +291,35 @@ main()
 
 ---
 
-## 7. canvas UI 框架
+## 7. UI（Cocos UI）
 
-### 7.1 合成方案（受「只有一个上屏画布」约束）
+### 7.1 UI 组件选型
 
-| 方案 | 做法 | 评估 |
+小游戏端使用 Cocos 自带 UI 组件，不再自绘 canvas：
+
+| 组件 | 用途 | 对应 Web |
 |---|---|---|
-| A（首选） | 上屏画布取 2D 上下文；WebGL 渲染到一张离屏画布；每帧 `ctx.drawImage(glCanvas)` 后直接在同一个 2D 上下文画 UI | 最简单，UI 零额外开销。**依赖 `drawImage` 接受离屏 WebGL 画布，[未核实 U8]** |
-| B（备选） | 上屏画布取 WebGL；UI 画到离屏 2D 画布，仅在其 dirty 时作为 `CanvasTexture` 上传到正交全屏 quad | 可行但每次 UI 变化上传一张全屏纹理，滚动时每帧上传；需要 UI 画布降采样到像素比 1 |
+| `Widget` / `Layout` | 锚定与线性 / 网格布局、自适应 | 页面骨架与 `.panel` 排布 |
+| `Label` | 单行 / 多行文本 | 数值、名称、提示文案 |
+| `Sprite` | 图标、图片、九宫格底 | 卡片与按钮底图 |
+| `ScrollView` | 纵向滚动与回弹 | 图鉴 / 商店列表（`onReachEnd` 逻辑用 Cocos 事件接） |
+| `Button` | 点击与按下态 | 底部栏与操作按钮 |
 
-spike 先验证 A；A 不行走 B。两种方案对 `ui/` 层的接口完全一致（都是「往一个 2D 上下文画」），所以 UI 代码可以先写，不被 spike 阻塞。
+触摸、滚动惯性与手势由 Cocos UI 组件和引擎事件处理，业务层只订阅 Button / ScrollView 事件；最小点击区与字号沿用移动端可读性要求（≥ 88×88 逻辑像素、字号 ≥ 24）。
 
-### 7.2 最小组件模型
+### 7.2 布局与数据绑定
 
-```ts
-interface UiNode {
-  layout(rect: Rect): void;            // 先布局
-  draw(ctx: Ctx2D, dirty: Rect): void; // 再绘制
-  hitTest(p: Point): UiNode | null;    // 命中检测，自顶向下
-}
-```
+- 页面结构落在 `.scene` / prefab 上，由组件脚本持有节点引用并绑定数据。
+- `state/` 仍是纯函数「Snapshot → 视图模型」，可直接用 vitest 测；UI 脚本只消费视图模型，不在组件里写引擎逻辑。
+- 弹层（签到、事件提示、冲突选择）用独立节点 / 预制体控制显隐，复用 §8.3 的冲突分支文案。
 
-| 组件 | 职责 | 备注 |
-|---|---|---|
-| `Stack` / `Row` / `Column` | 线性布局，支持 gap、padding、align | 不做 flex 完整实现 |
-| `Panel` | 圆角矩形 + 半透明底 + 标题 | 对应 Web `.panel` |
-| `Button` | 文本/图标按钮，按下态 | 最小点击区 88×88 逻辑像素 |
-| `Label` | 单行/多行文本 | 字号 ≥ 24 逻辑像素 |
-| `List` | 纵向滚动，惯性，`onReachEnd` | 图鉴/商店用 |
-| `Modal` | 遮罩 + 居中内容，点遮罩关闭 | 签到、事件提示 |
-| `Toast` | 底部短暂提示，复用 engine 的 `drainEvents()` 文案 | |
+### 7.3 输入
 
-重绘策略：维护 `dirty` 标志，只有状态变化或触摸时重绘 UI 层；3D 层每帧渲染。方案 A 下这意味着每帧 `drawImage(gl)` 一次 + 仅在 dirty 时重画 UI 到自身缓存画布再 `drawImage`。首版可以每帧全画 UI，测出瓶颈再优化。
-
-### 7.3 坐标与输入
-
-- 逻辑坐标系 = CSS 像素（`windowWidth × windowHeight`），`ctx.scale(pixelRatio)` 一次性处理物理像素。
-- `wx.onTouch*` 的 `clientX/clientY` 已是逻辑像素，直接用于 `hitTest`。
-- 手势：单指拖动（视角/滚动由命中目标决定，拖动超过 8px 判定为滚动手势）、单击、长按（鱼，弹出信息）。
+触摸命中、滚动与坐标换算由 Cocos 引擎处理，本文不再定义自绘 UI 的命中检测与坐标输入层。
 
 ### 7.4 与 Web 端的信息一致性
 
-页面结构与 Web 端一一对应，避免两端认知割裂：缸（主场景）、底部栏（商店 / 图鉴 / 装备 / 设置）、水质面板（右侧可折叠）、签到弹层。Web 端 `TankPage.tsx` 的「Snapshot → 视图模型」逻辑可作为参考，但 React 组件本身不可复用；UI 为全新代码，预估 1200-1800 行。
+页面结构与 Web 端一一对应，避免两端认知割裂：缸（主场景）、底部栏（商店 / 图鉴 / 装备 / 设置）、水质面板（右侧可折叠）、签到弹层。Web 端 `TankPage.tsx` 的「Snapshot → 视图模型」逻辑可作为参考，但 React 组件本身不可复用；UI 用 Cocos 现成组件搭建，主要是布局与数据绑定，**代码量显著减少**（不再是 1200-1800 行自绘 canvas）。
 
 ---
 
@@ -401,21 +332,22 @@ interface UiNode {
 3. 云端是**多设备合并的仲裁者**，不是每秒同步的目标。
 4. 签到与广告发放在云端计数，防止跨设备重复领取与改时间。
 
-### 8.2 云数据库 `saves`
+### 8.2 云数据库 `players`（已实现，见 `cloud/functions/player/`）
 
 文档 `_id = openid`，权限规则：`read: doc._openid == auth.openid`，`write: false`（所有写入走云函数，客户端不能绕过版本检查）。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `rev` | number | 每次云函数写入 +1，乐观并发版本号 |
-| `state` | object | `PersistedState` 原样（非字符串，便于日后按字段查询） |
+| `rev` | number | 每次 `save push` 成功 +1，乐观并发版本号。签到/广告**不改** rev |
+| `state` | object \| null | `PersistedState` 原样；只签到未上传过存档时为 null |
 | `clientSavedAt` | number | 客户端写入 `state.savedAt` |
-| `serverSavedAt` | number | 云函数 `Date.now()` |
-| `checkin` | `{ day: string, streak: number }` | `day` 为 `YYYY-MM-DD`（UTC+8） |
-| `ad` | `{ day: string, count: number }` | 当日已发放的广告奖励次数 |
-| `history` | array | 最近 3 个版本的 `state` 摘要（仅 `savedAt/rev/gameTime/coins`），用于冲突时让用户选择 |
+| `serverSavedAt` | number | 云函数 `db.serverDate()` |
+| `checkin` | `{ day, streak, coins }` | `day` 为 `YYYY-MM-DD`（UTC+8）；`coins` 记录当日实际发放额，供幂等补发 |
+| `ad` | `{ day, count }` | 当日已发放的广告奖励次数 |
 
-单文档体积：当前存档约 2-8KB，远低于单次出包 16M 限制。
+**金币余额只存在于客户端存档。** 服务端只裁定「今天是否允许发」，不向 `state.coins` 写值。原因：云端 `state` 是客户端某次推送的快照，服务端单独给它加金币，客户端若没拿到响应就会在下次 push 时撞上 REV_CONFLICT（04 的 F-06 曾用「采纳服务端 rev」绕开，现已不需要）。代价是金币余额可被改客户端伪造，这在 §14 已明确接受。
+
+单文档体积：当前存档约 2-8KB，远低于 1MB 上限；`save push` 仍校验序列化后 ≤ 800KB。
 
 ### 8.3 同步状态机
 
@@ -435,19 +367,19 @@ interface UiNode {
                                  └──────────┘   用户选择后回到 Local
 ```
 
-**启动时的 `resolveState(local, cloud)`：**
+**启动时的 `resolveState(local, cloud)`（已实现：`src/sync/envelope.ts`，`tests/sync.test.ts`）：**
 
-| 情况 | 取值 |
+| 情况 | 结果 |
 |---|---|
-| 只有本地 | 本地 |
-| 只有云端 | 云端 |
-| 都有，`cloud.rev === local.rev`（本地未改动） | 云端 |
-| 都有，本地 `rev` 落后且 `cloud.clientSavedAt > local.savedAt` | 云端（另一设备更新过） |
-| 都有，本地有未推送改动（`local.dirty && local.rev < cloud.rev`） | 冲突 → 弹层让用户选「保留本机 / 使用云端」，默认高亮较新者 |
+| 两边都没有存档（云端只有签到记录不算存档） | `fresh` / `keep-local`：以本地为准，有变更就推送 |
+| 只有云端 | `take-cloud` |
+| 都有，本地无未推送改动（`!dirty`） | `take-cloud` |
+| 都有，本地有未推送改动且 `local.rev === cloud.rev` | `push-local`：直接推送，无需拉取 |
+| 都有，本地有未推送改动且 `rev` 不一致 | `conflict`，附 `newer`（按 `state.savedAt` 比较）→ 弹层让用户选「保留本机 / 使用云端」 |
 
-因此本地存档额外存两个元字段（不进 `PersistedState`，放在外层信封）：`{ rev, dirty, state }`。`rev = 0` 表示从未与云端同步过。
+因此本地存档额外存四个元字段（不进 `PersistedState`，放在外层信封）：`{ rev, dirty, state, lastCheckinDay }`。`rev = 0` 表示从未与云端同步过。
 
-**服务端单方面变更后的 rev 采纳（关键）：** `checkin` 与 `adGrant` 会在服务端 `rev + 1` 并返回新 `rev`。客户端收到后**必须**把信封的 `rev` 更新为返回值、`dirty = true`，本地状态已经通过 `engine.grantCoins` 包含了这笔奖励。这样下一次 `push` 用新 `rev` 作 `baseRev`，会正常成功，而不是被当成冲突。若漏掉这一步，每次签到都会触发一次 REV_CONFLICT 弹层——这是自评时发现并修正的设计错误（见 04 评审 F-06）。
+**签到幂等（关键）：** 客户端调 `checkin` 得到 `{ coins }` 后才 `engine.grantCoins(coins)` 并把 `lastCheckinDay` 记为当天。若响应丢失（服务端已记账、客户端没入账），下次启动 `ping` 返回的 `player.checkin.day === today && lastCheckinDay !== today`，由 `unbookedCheckin()` 按云端记录的 `streak` 算出应补发额，补一次 `grantCoins`。同日再次点签到，服务端返回 `ALREADY` 并附带当日 `{ coins, streak }`，客户端同样只在 `lastCheckinDay !== today` 时入账。这样全程不涉及 rev 变化。
 
 **触发点（非定时）：** 购买/安装/喂食/换水/签到/广告奖励后 3 秒去抖；`onHide`；每 60 秒若有改动。按 100 日活、每人每天 200 次写入估算，2 万次/日，低于云开发写配额 3 万/日。
 
@@ -459,95 +391,78 @@ interface UiNode {
 
 ---
 
-## 9. 云函数
+## 9. 云函数（已实现，见 `cloud/functions/player/`）
 
-三个云函数，均使用 `wx-server-sdk`，`cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })`。身份一律取 `cloud.getWXContext().OPENID`，客户端不传、不可信。
+**一个云函数 `player`，按 `event.action` 路由**：`ping | save | checkin | adGrant`。原因：开发者工具按函数目录独立上传，拆成四个函数就得把共享规则复制四份；单函数一次部署。业务逻辑在 `lib/handlers.js`，只通过 `ctx = { db, cmd, openid, now }` 访问外部，`index.js` 只负责取 `cloud.getWXContext().OPENID`、初始化 SDK 和兜底 `INTERNAL`。`tests/cloud.test.ts` 用内存假库覆盖了下面的每条分支。
+
+通用约定：
+- 身份一律取 `OPENID`，客户端不传、不可信。
+- 日期一律 `beijingDay(now)`：`new Date(now + 8h).toISOString().slice(0,10)`。云函数默认 UTC，必须显式换算。
+- 所有写入都是**条件更新**，以 `stats.updated === 1` 判定成功；读-改-写竞态下输掉的一方按「已被抢先」处理。
+- 新玩家文档用 `add({ _id: openid, ... })` 创建，`_id` 重复即视为已存在，走更新分支。
 
 ### 9.1 `ping`
 
 ```
-入参：无
-出参：{ ok: true, serverTime: number, day: string }
-用途：启动探活；serverTime 用于校正客户端时钟偏差（仅用于展示，不用于签到判定）
+入参：{ action: 'ping' }
+出参：{ ok: true, serverTime, day, player: { rev, state, checkin, ad, serverSavedAt } | null }
+用途：启动探活 + 一次拿齐裁决所需信息（替代单独 pull），serverTime 仅用于展示
 ```
 
 ### 9.2 `save`
 
 ```
-入参：{ action: 'pull' }
-出参：{ ok: true, doc: SaveDoc | null }
-
-入参：{ action: 'push', baseRev: number, state: PersistedState }
+入参：{ action: 'pull' }                      → { ok: true, doc: PlayerDoc | null }
+入参：{ action: 'push', baseRev, state, clientSavedAt }
 处理：
-  1. doc = db.saves.doc(openid).get()
-  2. 不存在 → 以 rev = 1 创建
-  3. 存在且 doc.rev !== baseRev → 出参 { ok: false, code: 'REV_CONFLICT', cloud: doc }
-  4. 存在且 doc.rev === baseRev → 原子更新：
-       where({ _id: openid, rev: baseRev }).update({ state, clientSavedAt, serverSavedAt, rev: baseRev + 1, history: push(...) })
-     检查 stats.updated === 1，否则按 REV_CONFLICT 返回
-  5. 出参 { ok: true, rev: baseRev + 1 }
+  1. baseRev 非非负整数 → BAD_REQUEST；validateState 失败 → SAVE_INVALID / SAVE_TOO_LARGE
+  2. baseRev === 0：add({ _id: openid, rev: 1, state, clientSavedAt, serverSavedAt })，_id 冲突 → REV_CONFLICT（附 current）
+  3. 否则：where({ _id: openid, rev: baseRev }).update({ rev: _.inc(1), state, clientSavedAt, serverSavedAt })
+     stats.updated === 1 → { ok: true, rev: baseRev + 1 }；否则重读 → { ok: false, code: 'REV_CONFLICT', current }
+validateState：version === SAVE_VERSION(10，与引擎 CURRENT_SAVE_VERSION 一致，测试有断言)、savedAt/coins 为有限数、coins ≥ 0、
+               fishes 为数组、序列化 ≤ 800KB
 ```
-
-步骤 4 的条件更新是为了两个设备同时推送时只有一个成功，另一个拿到冲突。
 
 ### 9.3 `checkin`
 
 ```
-入参：无
+入参：{ action: 'checkin' }
 处理：
-  0. today = 北京时间日期。云函数默认 UTC，必须显式 +8h：
-       new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
-  1. doc = db.saves.doc(openid).get()
-  2. doc 存在且 doc.checkin.day === today → { ok: false, code: 'ALREADY', rev: doc.rev }
-  3. streak = (doc?.checkin.day === yesterday) ? doc.checkin.streak + 1 : 1
-     coins = CHECKIN_TABLE[min(streak, 7) - 1]
-  4a. doc 不存在（新用户首次签到，尚未 push 过存档）：
-        尝试 db.saves.add({ _id: openid, rev: 1, state: null, checkin: { day: today, streak }, ad: { day: today, count: 0 }, ... })
-        _id 冲突（另一设备刚建）→ 回到步骤 1 重试一次
-        成功 → 跳到 6，rev = 1
-  4b. doc 存在：原子条件更新
-        where({ _id: openid, 'checkin.day': _.neq(today) })
-          .update({ checkin: { day: today, streak }, 'state.coins': _.inc(coins),
-                   rev: _.inc(1), serverSavedAt: Date.now() })
-        stats.updated === 1 才算发放；否则返回 ALREADY（另一设备抢先）
-     注：'state.coins' 的 _.inc 在字段缺失时按「置为该值」处理（Mongo 语义），实现时在本地调试确认一次
-  5. 重读 doc 取最新 rev
-  6. 出参 { ok: true, day, streak, coins, rev }
+  1. doc.checkin.day === today → { ok: false, code: 'ALREADY', day, coins, streak }（客户端据此幂等补入账）
+  2. result = nextCheckin(doc.checkin, today)：昨日连续 → streak = prev % 7 + 1，否则 1；coins = CHECKIN_TABLE[streak - 1]
+  3. doc 不存在 → add({ _id, rev: 0, state: null, checkin: result, ad: { day: null, count: 0 } })；_id 冲突 → 重读，按 1 处理
+  4. where({ _id: openid, 'checkin.day': _.neq(today) }).update({ checkin: _.set(result) })
+     updated === 1 → { ok: true, ...result }；否则重读，当日已签 → ALREADY，否则 RETRY
+不改 rev、不改 state。
 ```
 
-**注意：** 服务端同时把 `coins` 加进云端 `state.coins`，客户端收到后调用 `engine.grantCoins(coins, '签到奖励')` 并按 §8.3 采纳新 `rev`。这样即使客户端没拿到响应，云端也已记账，不会重复发放。
-
-**离线时：** 签到按钮置灰并显示「需要联网签到」。客户端缓存的 `streak` 只用于展示「明天是第 N 天」，不用于判定。
+**离线时：** 签到按钮置灰并显示「需要联网签到」。展示「明天是第 N 天」用 `ping.player.checkin.streak`，不用于判定。
 
 ### 9.4 `adGrant`
 
 ```
-入参：{ slot: RewardSlot }
+入参：{ action: 'adGrant' }
 处理：
-  1. 校验 slot 合法
-  2. 读 doc.ad；若 ad.day !== today → 先条件重置：
-       where({ _id: openid, 'ad.day': _.neq(today) }).update({ ad: { day: today, count: 0 } })
-     再重读
-  3. 若 count >= AD_DAILY_LIMIT (3) → { ok: false, code: 'LIMIT', remaining: 0 }
-  4. coins = AD_REWARD_COINS
-  5. 条件更新：
-       where({ _id: openid, 'ad.day': today, 'ad.count': _.lt(AD_DAILY_LIMIT) })
-         .update({ 'ad.count': _.inc(1), 'state.coins': _.inc(coins), rev: _.inc(1) })
-     stats.updated !== 1 → 返回 LIMIT
-  6. 出参 { ok: true, coins, remaining: AD_DAILY_LIMIT - count - 1, rev }
+  1. doc 不存在 → add({ _id, rev: 0, state: null, checkin: null, ad: { day: today, count: 0 } })
+  2. ad.day !== today → where({ _id, 'ad.day': _.neq(today) }).update({ ad: _.set({ day: today, count: 0 }) })；未命中 → RETRY
+  3. count >= AD_DAILY_LIMIT → LIMIT
+  4. where({ _id, 'ad.day': today, 'ad.count': _.lt(AD_DAILY_LIMIT) }).update({ 'ad.count': _.inc(1) })
+     updated === 1 → { ok: true, coins: AD_REWARD_COINS, remaining }；否则 → LIMIT
+不改 rev、不改 state。slot 暂不校验（两个广告位共用同一个每日计数）。
 ```
 
-**为什么要拆成重置与自增两步：** 「跨天重置」和「当日上限内自增」是两个不同的条件，合成一个 `where` 会让 `_.inc` 在重置那天从昨天的计数往上加。两步都是条件更新，并发下只有一个成功。
+**为什么要拆成重置与自增两步：** 「跨天重置」和「当日上限内自增」是两个不同的条件，合成一个 `where` 会让 `_.inc` 在重置那天从昨天的计数往上加。
 
-**奖励发放顺序：** 客户端先 `RewardGate.play()` 拿到 `isEnded === true`，再调 `adGrant`。这意味着客户端可以不看完直接调 `adGrant` 骗取每日 3 次奖励。这是**已知且接受**的风险：金额小（每日上限 3 次），且微信官方文档注明每个用户每天可观看的激励视频次数本身有限。若要堵住，需要接入官方「激励广告反作弊」的服务端校验，要求云函数可被广告服务端回调 **[未核实 U13]**，列为上线后迭代项。
+**奖励发放顺序与已知风险：** 客户端先 `RewardGate.play()` 拿到 `isEnded === true`，再调 `adGrant`。客户端可以不看完直接调 `adGrant` 骗取每日 3 次奖励。这是**已知且接受**的风险：金额小、每日上限 3 次。若要堵住，需要广告服务端回调 **[未核实 U13]**，列为上线后迭代项。
 
-### 9.5 数值常量（集中在云函数 `constants.js`，与客户端 `balance/` 分离）
+### 9.5 数值常量（集中在云函数 `lib/rules.js`，与客户端 `balance/` 分离）
 
 | 常量 | 值 | 说明 |
 |---|---|---|
-| `CHECKIN_TABLE` | `[30, 40, 50, 60, 70, 80, 150]` | 第 1-7 天，第 7 天后按 150 封顶直到断签 |
+| `CHECKIN_TABLE` | `[30, 40, 50, 60, 70, 80, 150]` | 7 天一轮，第 7 天后回到第 1 天 |
 | `AD_DAILY_LIMIT` | `3` | 每人每日广告奖励次数 |
 | `AD_REWARD_COINS` | `40` | 每次 |
+| `SAVE_VERSION` | `10` | 必须与 `src/engine/core/types.ts` 的 `CURRENT_SAVE_VERSION` 同步 |
 
 这些值在客户端也需要一份用于展示（「今日剩余 2 次」），客户端那份只用于显示，不用于判定。
 
@@ -583,58 +498,55 @@ class MinigameRewardGate implements RewardGate {
 
 ---
 
-## 11. 构建管线
+## 11. 构建管线（Cocos 构建发布）
 
 ### 11.1 产物结构
 
 ```
-game/                          ← 微信开发者工具导入此目录
+game/                          ← Cocos 构建产出，微信开发者工具导入此目录
 ├─ project.config.json         appid、cloudfunctionRoot: "./cloudfunctions/"
-├─ game.json                   { deviceOrientation: 'portrait', showStatusBar: false, subpackages: [...] }
-├─ game.js                     vite 产出的单文件 IIFE
-├─ js/                         （无，全部内联进 game.js）
-├─ models/…                    首屏必需资源进主包
-├─ pkg-fish/…                  分包：其余鱼、水草、装备、布景
-├─ pkg-bg-cyber/…  pkg-bg-ink/…   分包：背景图，按皮肤拆
+├─ game.json                   由构建发布产出，subpackages 由 Asset Bundle 自动生成
+├─ Cocos 构建产物               引擎由微信引擎插件缓存，不计入主包（见 05 §3）
+├─ resources/…                 主包资源：首屏必需资源
+├─ bundles/…                   分包资源：鱼、水草、装备、背景
 └─ cloudfunctions/
    ├─ ping/  save/  checkin/  adGrant/
 ```
 
-### 11.2 构建脚本 `tools/build-game.mjs`
+`game/` 是构建产物，整体加入 `.gitignore`；仓库里只保留 Cocos 工程、`tools/game-template/` 与资源清单。工程内 `.meta`、场景与 prefab JSON 的提交策略见 05 §4 的前提（忽略或接受 diff 噪音）。
+
+### 11.2 构建流程
 
 | 步骤 | 内容 |
 |---|---|
-| 1 | 调用 vite `build`，config 指向 `vite.config.game.ts`：`build.lib` 入口 `src/game/main.ts`，`formats: ['iife']`，`inlineDynamicImports: true`，`alias.three → 平台化构建`，`minify: 'esbuild'`，`target: 'es2018'` |
-| 2 | 把 `dist-game/game.js` 复制为 `game/game.js` |
-| 3 | 按清单复制资源到主包/分包目录（清单写在脚本里，避免手工拖拽） |
-| 4 | 复制 `game.json`、`project.config.json` 模板。模板源文件放在 `tools/game-template/`；`project.config.json` 的 `appid` 从 `.env.local` 读取，不入库 |
-| 5 | **体积校验**：主包目录 > 4M 或总包 > 30M 直接失败并打印各目录体积 |
-| 6 | 输出体积报表 |
+| 1 | 在 Cocos Creator 3.8 LTS 里打开工程，用构建发布面板选「微信小游戏」产出到 `game/`；命令行 `--build platform=wechatgame` 能否集成进脚本 **[未核实 U17]** |
+| 2 | 资源按主包 / Asset Bundle 配置，勾选「小游戏分包」后 `game.json` 的 `subpackages` 自动生成 |
+| 3 | 复制 `game.json` / `project.config.json` 模板。模板源文件放在 `tools/game-template/`；`project.config.json` 的 `appid` 从 `.env.local` 读取，不入库 |
+| 4 | **体积校验**：构建后运行校验脚本，主包目录 > 4M 或总包 > 30M 直接失败并打印各目录体积 |
+| 5 | 输出体积报表 |
 
-在 `package.json` 加 `"build:game": "node tools/build-game.mjs"`。不新增 npm 依赖（vite 已有）。
-
-`game/` 目录整体是构建产物，加入 `.gitignore`；仓库里只保留 `tools/game-template/` 与 `tools/game-assets.json`。`game/iife` 单文件产出的可行性（Vite 5 lib 模式 + `inlineDynamicImports`）在 T3 验证。
+不再使用 `tools/build-game.mjs` + vite lib 模式产出 `game.js`。体积校验脚本保留，作为 Cocos 构建后的独立检查步骤。
 
 ### 11.3 体积预算
 
 | 包 | 内容 | 预算 | 现有数据 |
 |---|---|---|---|
-| 主包 | `game.js`（three + engine + platform + UI）+ 首屏资源 | ≤ 3.5M（留 0.5M 余量） | three 511K + index 179K + engine 约 40K；首屏 1 条鱼 190K、1 张背景约 214K（6.85M/32） |
-| `pkg-fish` | 其余模型 | 约 2.6M | models 3.11M − 首屏 0.19M |
-| `pkg-bg-*` | 背景图 | 各约 3.4M | backgrounds 6.85M 按皮肤对半 |
+| 主包 | Cocos 业务脚本 + `src/engine` + 首屏资源 | ≤ 3.5M（留 0.5M 余量） | **Cocos 引擎由插件缓存，不计入主包**；首屏 1 条鱼 190K、1 张背景约 214K（6.85M/32） |
+| 鱼 / 水草 / 装备 Bundle | 其余模型 | 约 2.6M | models 3.11M − 首屏 0.19M |
+| 背景 Bundle | 背景图 | 各约 3.4M | backgrounds 6.85M 按皮肤对半 |
 | 不打包 | `videos/`（仅落地页用）、`icons/` 中 Web 专用图标 | — | 2.79M / 0.43M |
 | 合计 | | 约 13M，上限 30M | |
 
-小游戏端没有落地页，视频资源整体不进包。
+小游戏端没有落地页，视频资源整体不进包。引擎插件在「首次启动且本机无缓存」时的实际增量下载耗时 **[未核实 U18]**。
 
 ### 11.4 分包加载时机
 
 | 分包 | 加载时机 |
 |---|---|
-| `pkg-fish` | 进入缸场景后 `wx.preDownloadSubpackage`；打开商店前必须 `wx.loadSubpackage` 完成 |
-| `pkg-bg-<当前皮肤>` | 启动时预下载；切换皮肤时按需加载对应分包 |
+| 鱼 / 水草 / 装备 Bundle | 进入缸场景后加载；打开商店前必须加载完成 |
+| 背景 Bundle（当前皮肤） | 启动时预下载；切换皮肤时按需加载对应 Bundle |
 
-`game.json` 的 `subpackages` 配置与资源复制清单共用同一份 JSON（`tools/game-assets.json`），避免两处漂移。
+`game.json` 的 `subpackages` 由 Asset Bundle 勾选「小游戏分包」自动生成，无需手工维护；资源加载接口的具体用法 **[未核实 U17]**。
 
 ---
 
@@ -648,7 +560,7 @@ game/                          ← 微信开发者工具导入此目录
 | `sync/` | 纯函数化，vitest | 状态机转移表 |
 | `ui/state` | 纯函数，vitest | Snapshot → 视图模型 |
 | 边界规则 | `tests/boundaries.test.ts` 源码扫描 | §3 的 R-A ~ R-D |
-| Web 回归 | `npm test` + `npm run build` + 浏览器实测 Renderer 改造前后的截图对比 | 15 个改造点 |
+| Cocos 真机测试 | Cocos 构建产物在 iOS / Android 真机跑最小闭环 | 场景加载、UI 触摸与滚动、帧率、首帧耗时 **[未核实 U16]** |
 | 云函数 | 本地用 `wx-server-sdk` 的 mock 或在开发者工具云函数本地调试 | 条件更新的并发分支用两次并发调用验证 |
 | 真机 | 开发者工具 + iOS/Android 各一台 | 首帧、帧率、内存（30 分钟）、分包加载、广告、前后台切换 |
 
@@ -660,7 +572,7 @@ game/                          ← 微信开发者工具导入此目录
 |---|---|
 | 实时日志 | `wx.getRealtimeLogManager()` 包一层 `logger`，`info/warn/error` 分级；Web 实现为 `console` |
 | 关键事件 | 启动耗时、首帧耗时、分包加载耗时、云函数耗时与错误码、同步冲突次数 |
-| 性能探针 | 复用 `src/render/PerformanceMonitor`，小游戏端在设置页提供「性能面板」入口（仅开发版显示） |
+| 性能探针 | Cocos 端用引擎自带的 `Profiler`（`cc.profiler`）采集帧率与 draw call，小游戏端在设置页提供「性能面板」入口（仅开发版显示）；`src/render/PerformanceMonitor` 是 three 专属，不进小游戏包 |
 | 存档兜底 | `storage.read('save')` 解析失败时不覆盖，写入 `save-corrupted-<ts>` 备份后再用空档启动（对齐现有 `backupCorruptedSave` 的行为） |
 
 ---
@@ -684,18 +596,27 @@ game/                          ← 微信开发者工具导入此目录
 
 | 序 | 任务 | 产出 | 验收 | 依赖 |
 |---|---|---|---|---|
-| T1 | `RenderHost` 抽象：`renderHost.ts` + Web 实现 + `Renderer/CameraController/ModelLoader` 改造 | Web 端走新接口 | 124 测试全过；构建通过；浏览器截图与改造前一致 | 无 |
-| T2 | `platform/types.ts` + Web 实现（把 `saveRepository` 迁入）+ `tests/boundaries.test.ts` | 平台层骨架 | 同上；Web 行为不变 | 无 |
-| T3 | 小游戏骨架：`src/game/main.ts` 空场景 + `vite.config.game.ts` + `tools/build-game.mjs` + 体积校验 | 能导入开发者工具并跑出空画布 | 主包体积报表产出 | 开发者工具、AppID |
-| T4 | **spike：three 平台化**。用平台化 three 跑现有 `Renderer`：1 条鱼 glb、1 张背景、Bloom 开/关 | 决策记录 | 真机 ≥ 30fps；`EffectComposer` 五个模块可用；确定 three 版本策略 | T1、T3 |
-| T5 | **spike：UI 合成**。验证 `drawImage(离屏 WebGL 画布)` | 决策 A/B | 真机上 3D 与 2D 叠加正确 | T3 |
-| T6 | canvas UI 框架 + TankScene + 商店/图鉴/设置 | 可玩的最小闭环 | 能喂食、换水、买鱼；`onHide/onShow` 离线结算正确 | T4、T5 |
-| T7 | 云开发环境 + 4 个云函数 + `sync/` 状态机 + 本地信封 | 云存档 | 换设备存档一致；两设备冲突弹层；断网可玩 | T6 |
-| T8 | `engine.grantCoins` + 签到 UI + 云函数接线 | 签到 | 跨日、断签、重复点击、离线时按钮置灰 | T7 |
-| T9 | `RewardGate` 小游戏实现 + 两个广告位入口 | 广告奖励 | 未看完不发；每日上限由云端判定；无广告时按钮置灰 | T8、流量主开通 |
-| T10 | 提审材料与配置：类目、自审报告、软著（视 U2）、`game.json` | 上线 | 审核通过 | U2 |
+| T1 | 建 Cocos Creator 3.8 LTS 工程骨架 + engine 接入 spike（U14）：workspace 或构建期同步，跑通一个纯 TS import | 能启动的空场景 + 决策记录 | Cocos 内可调用 `src/engine` 的纯函数；无引擎源码副本 | 工具链已安装（Cocos Dashboard + Creator 3.8 LTS） |
+| T2 | `platform/types.ts` + Web 实现（把 `saveRepository` 迁入）+ `tests/boundaries.test.ts` + `MAX_OFFLINE_GAME_SECONDS` 上提到 `src/engine/balance/constants.ts` | 平台层骨架 | 124 测试全过；Web 行为不变 | 无 |
+| T3 | glb 导入验证（U15）：材质、顶点色、动画是否完整保留 | 导入决策与资源规范 | 一条现有鱼 glb 在 Cocos 场景中显示正确 | T1 |
+| T4 | 移动优先渲染 spike（U16 + 帧率）：Bloom / 后处理可用性、像素比上限、透明层叠、鱼群合批 | 渲染档位与决策记录 | 中低端真机帧率达标；低档无后期 | T1、T3 |
+| T5 | Cocos UI 最小闭环：场景 + Widget/Layout/Label/Sprite/ScrollView/Button + `state/` | 可玩的最小闭环 | 能喂食、换水、买鱼；触摸与滚动正常；`onHide/onShow` 离线结算正确 | T1、T2、T4 |
+| T6 | 云开发环境 + 4 个云函数 + `sync/` 状态机 + 本地信封 | 云存档 | 换设备存档一致；两设备冲突弹层；断网可玩 | T5 |
+| T7 | `engine.grantCoins` + 签到 UI + `RewardGate` 小游戏实现 + 两个广告位入口 | 签到与广告奖励 | 跨日、断签、重复点击、离线置灰；未看完不发；每日上限由云端判定；无广告时置灰 | T6、流量主开通 |
+| T8 | 提审材料与配置：类目、自审报告、软著（视 U2）、`game.json` | 上线 | 审核通过 | T7、U2 |
 
-T1 与 T2 可并行；T3 可与 T1/T2 并行；T4/T5 是两个独立的 spike，决定 T6 的实现细节。
+T1 与 T2 可并行；T3 依赖 T1；T4 依赖 T1/T3；T5 在渲染与平台骨架就绪后开始。U14–U17 在「建工程时」逐项验证，U18 在真机首次启动时测；若 spike 触发 05 §4 的回退条件，按 ADR 切到方案 B。
+
+**进度（2026-11-30）**
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| T7 `engine.grantCoins` | 完成 | `Engine` 接口新增，`tests/grantCoins.test.ts` |
+| T2 `MAX_OFFLINE_GAME_SECONDS` 上提 | 完成 | 移到 `balance/constants.ts`，`TankPage` 改为引用 |
+| T6 纯逻辑部分（不依赖 Cocos） | 完成 | `src/sync/envelope.ts`（信封、`resolveState`、`unbookedCheckin`）；`cloud/functions/player/`（ping/save/checkin/adGrant）；`tests/sync.test.ts`、`tests/cloud.test.ts` |
+| T2 `platform/types.ts` + Web 实现 + 边界测试 | 未开始 | 等 T1 定下 Cocos 工程 import 引擎的方式后再定 `platform/` 放哪一侧 |
+| T1 Cocos 工程骨架 | 阻塞 | 本机未装 Cocos Dashboard / Creator 3.8，也未装微信开发者工具；AppID 已有 |
+| T3–T5、T6 的 Cocos 侧接线、T7 签到 UI / RewardGate、T8 | 未开始 | 依赖 T1 |
 
 ---
 
@@ -703,11 +624,11 @@ T1 与 T2 可并行；T3 可与 T1/T2 并行；T4/T5 是两个独立的 spike，
 
 | 编号 | 问题 | 影响 | 何时能回答 |
 |---|---|---|---|
-| U8 | `ctx2d.drawImage(离屏 WebGL 画布)` 在小游戏里是否可用 | UI 合成走方案 A 还是 B | T5 spike |
-| U9 | 分包目录内只放资源、不放 JS 是否被接受 | 资源分包是否可行 | T3 |
-| U10 | `wx.getWindowInfo` 字段名；小游戏是否有全局 `requestAnimationFrame` | RenderHost 实现 | T3，查文档即可 |
-| U11 | `three-platformize` 是否支持 three 0.169.0 | 是否需要降级或换方案 | T4 |
-| U12 | `EffectComposer/UnrealBloomPass/OutputPass/RoomEnvironment` 在平台化 three 中是否可用 | 渲染层复用比例 | T4 |
+| U14 | Cocos Creator 3.8 工程能否直接 `import` 仓库内 `src/engine`（workspace 或 node_modules 方式），或必须同步拷贝 | 引擎接入方式、是否产生源码副本 | T1，见 05 §6 |
+| U15 | Cocos 3.8 对 glb 的导入：材质、顶点色、动画是否完整保留 | 资源管线与视觉还原 | T3，见 05 §6 |
+| U16 | Cocos 3.8 是否内置 Bloom 等后处理，或在移动端的可用性；`view` / `game.setFrameRate` 的像素比与帧率 API 细节 | 画质档位与移动端帧率 | T4，见 05 §6 |
+| U17 | Cocos 3.8 的命令行构建（`--build platform=wechatgame`）是否可集成到脚本，减少手工点编辑器；Asset Bundle 加载接口用法 | 构建管线自动化 | 构建阶段，见 05 §6 |
+| U18 | 引擎插件在「首次启动且本机无缓存」时的实际增量下载耗时 | 冷启动体验 | 真机，见 05 §6 |
 | U13 | 云函数能否接收激励广告服务端回调 | 广告奖励能否做服务端校验 | 上线后 |
 | U2 | 提审是否强制软著 | 上线时间 | 注册账号后在后台查看 |
 
@@ -719,3 +640,5 @@ T1 与 T2 可并行；T3 可与 T1/T2 并行；T4/T5 是两个独立的 spike，
 |---|---|
 | 2026-11-30 | 初稿：实现级技术设计 |
 | 2026-11-30 | 自评修正（见 04）：签到/广告后采纳服务端 rev（F-06）；新用户首次签到 add 分支（F-07）；广告跨天重置两步条件更新（F-08）；云函数显式 UTC+8（F-09）；`wx.cloud.init` 先于 ping（F-10）；离线结算改用 `fastForwardAsync` 并上提封顶常量（F-05）；`game/` 产物 gitignore（F-12）；画质升档改按真实帧率（F-13） |
+| 2026-11-30 | 按选 A（Cocos）重写 §1/§2/§3/§4/§5/§6/§7/§11/§12/§15/§16；保留 §8/§9/§10/§13/§14 |
+| 2026-11-30 | 实现阶段（见 04 F-18~F-21）：§8.2 集合改 `players`、服务端不再写 `state.coins`/抬 rev；§8.3 裁决表对齐 `resolveState` 实现，签到幂等改为 `lastCheckinDay` + `unbookedCheckin`；§9 四个云函数合并为单函数 `player` 按 action 路由；§15 增加进度表 |

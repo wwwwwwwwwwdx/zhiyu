@@ -6,9 +6,9 @@
 |---|---|---|
 | [01-platform-research.md](01-platform-research.md) | 平台约束调研：账号与类目、提审资质、变现通道、运行环境、容量、账号与数据 | 草稿 |
 | [02-architecture-plan.md](02-architecture-plan.md) | 架构取舍：目录结构、账户体系、签到与经济、商品结构、里程碑、风险 | 草稿 |
-| [03-technical-design.md](03-technical-design.md) | 实现级技术设计：平台层接口、启动时序、存档同步状态机、云函数契约、测试策略。**渲染、UI、构建三节因技术栈变更作废，待重写** | 草稿（部分作废） |
+| [03-technical-design.md](03-technical-design.md) | 实现级技术设计：平台层接口、启动时序、存档同步状态机、云函数契约、测试策略。已按 Cocos 方案重写渲染、UI、构建章节 | 草稿（Cocos 版） |
 | [04-design-review.md](04-design-review.md) | 03 的自评记录：14 条发现，1 条 P0、5 条 P1 已修正；7 个待 spike 的开放问题 | 已完成一轮 |
-| [05-stack-decision.md](05-stack-decision.md) | 技术栈决策（ADR）：小游戏端不再强制复用 Web 渲染层；对比 Cocos Creator 与 three.js 移动优先两条路，推荐 Cocos，列出前提与回退条件 | 待确认 |
+| [05-stack-decision.md](05-stack-decision.md) | 技术栈决策（ADR）：**已确认选 A = Cocos Creator 3.8 LTS**（用户接受编辑器工作流）；含候选方案对比、回退条件、U14–U18 | 已确认 |
 
 ---
 
@@ -22,7 +22,7 @@
 2. **个人主体没有内购通道。** 小游戏虚拟支付要求个体工商户或企业 + 版号 + 软著；个人只能走 IAA 备案，即声明「当前及未来均不需要开通虚拟支付」。
 3. **变现只有广告，但这条路是开的。** 个人主体可开通流量主，官方开通条件未设主体限制。
 4. **引擎不用重写，渲染与 UI 按小游戏重做。** `src/engine` 1227 行零浏览器依赖、124 个测试覆盖，两端共用；渲染层与 UI 以小游戏最佳匹配的技术栈新做，不再迁就 Web（见 05）。
-5. **UI 只能画在 canvas 上**，小游戏没有 DOM，React 那层用不了。
+5. **技术栈已定 Cocos Creator 3.8 LTS**，UI 用 Cocos 现成组件，不是 canvas 自绘；Web 的 React 层不进小游戏包。代价是接受编辑器工作流与 GB 级工具链（见 05）。
 6. **存档必须上云**，微信本地缓存按用户隔离、不跨设备，纯本地方案不成立。云开发是最省的路径，上线 15 天后转 19.9 元/月。
 
 ## 三个必须先解决的问题
@@ -35,4 +35,8 @@
 
 ## 下一步
 
-先拍板 [05-stack-decision.md](05-stack-decision.md) 的技术栈（推荐 Cocos Creator 3.8 LTS，前提是接受编辑器工作流）。确认后重写 03 的渲染、UI、构建三节，并建 `minigame/` 工程骨架与 spike 清单。存档同步、云函数、广告封装、防作弊边界这些与引擎无关的部分（03 §4、§8-10、§12-14）可以直接进入实现。
+技术栈已定 Cocos（见 05）。按 03 §15 的实施顺序推进：T1 建 Cocos 工程骨架 + `src/engine` 接入 spike（U14），T2 platform 骨架 + 边界测试，T3 glb 导入验证（U15），T4 移动优先渲染 spike（U16 + 帧率），T5 Cocos UI 最小闭环，T6 云开发 + 存档同步，T7 签到 + 广告，T8 提审材料。
+
+**已完成（不依赖 Cocos 工具链）**：`engine.grantCoins`、存档同步纯逻辑 `src/sync/`、云函数 `cloud/functions/player/`，均有单元测试。**当前阻塞**：本机未装 Cocos Dashboard / Creator 3.8 与微信开发者工具，T1 起步前需先装（进度表见 03 §15）。
+
+三个必须先解决的问题不变：流量来源、广告场景、软著。
