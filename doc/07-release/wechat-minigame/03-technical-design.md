@@ -1,6 +1,8 @@
 # 微信小游戏端技术设计（实现级）
 
-> 状态：草稿 ｜ 日期：2026-11-30 ｜ 关联：[01-platform-research.md](01-platform-research.md) · [02-architecture-plan.md](02-architecture-plan.md) · [04-design-review.md](04-design-review.md)
+> 状态：草稿，**前提已变更** ｜ 日期：2026-11-30 ｜ 关联：[01-platform-research.md](01-platform-research.md) · [02-architecture-plan.md](02-architecture-plan.md) · [04-design-review.md](04-design-review.md) · [05-stack-decision.md](05-stack-decision.md)
+>
+> **2026-11-30 变更说明：** 用户决定小游戏端技术栈以小程序最佳匹配为准，不再强制复用 Web 渲染层。本文 §3（分层）、§5（渲染接入）、§7（canvas UI）、§11（构建管线）建立在「复用现有 `Renderer`」的前提上，**已作废**，由 [05-stack-decision.md](05-stack-decision.md) 取代，待技术栈确认后重写。§4（平台层接口）、§6.3（前后台切换）、§8（存档同步）、§9（云函数）、§10（广告）、§12-14（测试、可观测性、防作弊边界）与引擎无关，**仍然有效**。
 >
 > 本文定位：02 回答「做什么、为什么这样取舍」，本文回答「具体怎么实现」——模块边界、接口契约、启动时序、云函数签名、构建管线、测试策略。开发时以本文为准；与 02 冲突处以本文为准（差异已在 04 评审记录中列出）。
 

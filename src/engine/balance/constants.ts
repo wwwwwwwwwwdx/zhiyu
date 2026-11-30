@@ -25,7 +25,10 @@ export const LIMIT = {
   tempMax: 32,
 };
 
-export const DAILY_REWARD_COINS = 40; // 免费每日陪伴奖励，保证零氪可持续玩
+// 免费每日陪伴奖励。按游戏日（现实 24 分钟）发放，定位是「陪伴感」而非主要收入：
+// 2026-11-30 由 40 下调至 10，避免与按自然日发放的签到（30-150）重叠后稀释签到的意义。
+// 零氪可持续主要依靠签到 + 成就 + 正常游玩产出。
+export const DAILY_REWARD_COINS = 10;
 
 export const STARTER_FISH = [
   { id: 'f1', name: '孔雀鱼' },

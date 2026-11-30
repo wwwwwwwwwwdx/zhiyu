@@ -42,3 +42,4 @@ zhiyu（知鱼）是一款跨端数字生态缸产品：以真实水族生态模
 - [07-release/wechat-minigame/02-architecture-plan.md](07-release/wechat-minigame/02-architecture-plan.md) — 微信小游戏端架构取舍
 - [07-release/wechat-minigame/03-technical-design.md](07-release/wechat-minigame/03-technical-design.md) — 微信小游戏端实现级技术设计
 - [07-release/wechat-minigame/04-design-review.md](07-release/wechat-minigame/04-design-review.md) — 技术设计自评记录
+- [07-release/wechat-minigame/05-stack-decision.md](07-release/wechat-minigame/05-stack-decision.md) — 小游戏端技术栈决策（ADR）
