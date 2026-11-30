@@ -11,10 +11,10 @@
 | 编号 | 决策 | 理由 |
 |---|---|---|
 | D1 | 单仓库双入口，不复制引擎 | `src/engine` 26 条 import 全为内部相对路径，零浏览器依赖，可原样复用；复制会立刻产生两份数值，鱼价与氮循环参数迟早不一致 |
-| D2 | 新增平台抽象层，`engine` / `render` 不改逻辑 | 平台差异集中在 app 层注入，Web 端零回归风险 |
+| D2 | 新增平台抽象层，`engine` 仅做加法改动，`render` 走 `RenderHost` 接口 | 引擎本身零浏览器依赖；渲染层有 15 个浏览器调用点需要机械替换，Web 回归面就是这些点（见 03 §2.2） |
 | D3 | 小游戏端不出现任何付费入口 | 个人主体无内购通道；商店出现付费入口会显著提高提审驳回概率 |
-| D4 | 账号走 `wx.login` + 云开发，云函数内取 openid | 免自建服务器、免域名备案、免 code2session；上线后 15 天转 19.9 元/月 |
-| D5 | 金币与签到以云端为准 | 本地时间可改；签到若客户端算，等于把发币权交给玩家 |
+| D4 | 账号走云开发：云函数内 `getWXContext().OPENID` 即可信身份，客户端不调 `wx.login` | 免自建服务器、免域名备案、免 code2session；上线后 15 天转 19.9 元/月 |
+| D5 | 签到与广告发放在云端判定（服务器日期 + 条件更新计数）；缸内模拟信任客户端 | 签到若客户端算，等于把发币权交给玩家；缸内模拟无法服务端校验且无人民币价值，不防（见 03 §14） |
 | D6 | Web 端保留本地存档，暂不接入账号 | Web 无微信登录，做账号需自建服务端；先不为此扩范围 |
 
 ---
@@ -91,7 +91,7 @@ export interface Clock {
 }
 
 export interface AuthProvider {
-  // Web: 返回 null；小游戏: wx.login → 云函数 → openid
+  // Web: 返回 null；小游戏: 云函数 getWXContext() 注入的 openid
   signIn(): Promise<{ userId: string; token?: string } | null>;
 }
 
@@ -111,14 +111,13 @@ export interface RewardGate {
 
 ```
 启动
- └─ wx.login()                    拿到 code
- └─ 云函数 login(code)            getWXContext() → openid、unionid
- └─ 云数据库读 saves/{openid}     无则新建
- └─ 本地缓存读 saves/current      对比 savedAt
-     ├─ 本地新 → 本地为准，异步回写云端
-     └─ 云端新 → 云端覆盖本地
+ └─ wx.cloud.init()               先于任何云函数调用
+ └─ 云函数 save(pull)             云函数内 getWXContext() 拿 openid，读 saves/{openid}
+ └─ 本地缓存读 saves/current      与云端按 rev + dirty 仲裁（规则见 03 §8.3）
  └─ 引擎初始化（PersistedState 直接喂给 createEngine）
 ```
+
+> 修订说明：初稿此处写了 `wx.login()` → `login(code)`，经核实为多余——云函数的 openid 由微信鉴权注入。完整的启动时序、冲突仲裁与信封格式以 [03-technical-design.md](03-technical-design.md) §6、§8 为准。
 
 ### 4.2 数据模型
 
@@ -234,7 +233,7 @@ export type ShopItem = {
 
 | 项 | 选择 | 理由 |
 |---|---|---|
-| 渲染方式 | 单个 WebGL canvas 做 3D；2D UI 叠一个 2D canvas（`wx.createCanvas()` 可创建多个离屏与上屏 canvas） | 3D 与 UI 刷新频率不同，分开避免每帧重绘文字 |
+| 渲染方式 | **受平台约束：小游戏只有一个上屏画布。** 不能「WebGL 上屏 + 2D 叠加」。两种可行合成方案（上屏 2D 每帧 `drawImage` 离屏 WebGL / 上屏 WebGL 把 UI 作纹理）见 03 §7.1 | 3D 与 UI 刷新频率不同，UI 只在 dirty 时重绘 |
 | UI 组件 | 自绘：`Panel` / `Button` / `List`（带惯性滚动）/ `Modal` | 不引入 React canvas 渲染器，避免多一层适配风险 |
 | 交互 | `wx.onTouchStart/Move/End`，坐标换算到 UI 坐标系 | 与 Web 的 pointer 事件抽象成同一套 `InputEvent` |
 | 字体 | 系统字体，字号 ≥ 24px（按逻辑分辨率） | 小屏可读性 |
@@ -248,7 +247,7 @@ export type ShopItem = {
  └─ 弹层：签到、事件提示、卡册详情
 ```
 
-**UI 工作量估计：** Web 端 2215 行里，页面布局约 60% 可以复用到 canvas 组件的构建逻辑（数据 → 视图），但绘制与命中检测是全新代码。粗估 1000-1500 行新代码。
+**UI 工作量估计：** React 组件本身不可复用；`TankPage.tsx` 里「Snapshot → 视图模型」的状态编排可作为参考。绘制、布局、命中检测均为全新代码，粗估 1200-1800 行。
 
 ---
 
@@ -259,7 +258,7 @@ export type ShopItem = {
 | 主包 | 引擎、three、canvas UI 框架、首屏 1-2 条鱼、1 个布景 | 需压到 4M 以内，构建后实测 |
 | 分包 A（普通，不限） | 其余 11 条鱼 + 5 种水草 | ~2.4M |
 | 分包 B（普通，不限） | backgrounds 32 张 | 6.85M |
-| 远程 | videos 4 个 | 2.79M，走 `wx.downloadFile` 缓存 |
+| 不打包 | videos 4 个 | 2.79M，仅落地页使用，小游戏无落地页，整体排除 |
 
 主包风险最高：three 未压缩构建产物已 511KB，加引擎与 UI 框架后余量不大。若超标，第一步是把 three 的 `examples/jsm` 按需裁剪（只保留 GLTFLoader、OrbitControls 所需部分），第二步是把首屏鱼改为分包预下载（`wx.preDownloadSubpackage`）。
 
@@ -313,3 +312,4 @@ M1 与 M2 互不阻塞，可以并行。M4 依赖云开发环境创建，建议�
 |---|---|
 | 2026-11-30 | 初稿：架构、账户、经济、里程碑与风险 |
 | 2026-11-30 | 修正：R1 由「主体资格」改为「流量规模不足」；新增 R9 广告触点强度；5.3 补触点频次表与收入估算口径 |
+| 2026-11-30 | 对齐 03 技术设计与 04 自评：D2/D4/D5 措辞、§4.1 去掉多余的 `wx.login`、§7 UI 合成受「单上屏画布」约束、§7 删除无依据的复用比例、§8 视频资源不进包 |

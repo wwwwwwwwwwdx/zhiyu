@@ -5,7 +5,9 @@
 | 文档 | 内容 | 状态 |
 |---|---|---|
 | [01-platform-research.md](01-platform-research.md) | 平台约束调研：账号与类目、提审资质、变现通道、运行环境、容量、账号与数据 | 草稿 |
-| [02-architecture-plan.md](02-architecture-plan.md) | 技术方案：目录结构、平台抽象层、账户体系、签到与经济、商品结构、UI、分包、里程碑、风险 | 草稿 |
+| [02-architecture-plan.md](02-architecture-plan.md) | 架构取舍：目录结构、账户体系、签到与经济、商品结构、里程碑、风险 | 草稿 |
+| [03-technical-design.md](03-technical-design.md) | 实现级技术设计：平台层接口、`RenderHost` 改造清单、启动时序、canvas UI 合成、存档同步状态机、云函数契约、构建管线、测试策略 | 草稿 |
+| [04-design-review.md](04-design-review.md) | 03 的自评记录：14 条发现，1 条 P0、5 条 P1 已修正；7 个待 spike 的开放问题 | 已完成一轮 |
 
 ---
 
@@ -32,4 +34,4 @@
 
 ## 下一步
 
-M1（平台抽象层）与 M2（渲染 spike）可以并行。M2 需要本机安装微信开发者工具，并有一个小游戏 AppID。
+按 03 §15 的顺序：T1（`RenderHost` 抽象）与 T2（平台层骨架）不依赖任何未决问题，可以先做，并立刻给 Web 端加回保护。T3（小游戏骨架 + 构建管线）需要本机安装微信开发者工具并有一个小游戏 AppID；它是 T4（three 平台化）与 T5（UI 合成）两个 spike 的前置。
