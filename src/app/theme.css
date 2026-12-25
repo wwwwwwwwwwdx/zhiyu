@@ -571,6 +571,108 @@ h1, h2, h3 { font-family: var(--font-kai); font-weight: 600; letter-spacing: 0.0
 .offline-card ul { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-soft); }
 .offline-card li { margin-bottom: 5px; }
 
+/* 成就解锁弹窗：一张克制的纪念卡，居中偏上，不压底部操作坞 */
+.achievement-pop {
+  position: absolute; left: 50%; top: 14%; transform: translateX(-50%);
+  z-index: 7; width: min(340px, calc(100% - 32px));
+  padding: 18px 20px 20px; border-radius: var(--radius-lg);
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  animation: achievement-in 0.42s cubic-bezier(.2,.8,.2,1) both;
+}
+@keyframes achievement-in {
+  from { opacity: 0; transform: translate(-50%, -14px) scale(.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.achievement-mark {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 22px;
+  color: var(--jade-700); background: rgba(var(--paper-rgb), 0.85);
+  border: 1px solid rgba(var(--line-rgb), 0.2);
+  margin-bottom: 12px;
+}
+.achievement-label { font-size: 11px; letter-spacing: .3em; color: var(--ink-soft); margin-bottom: 6px; }
+.achievement-name { font-size: 18px; font-weight: 600; color: var(--jade-700); margin-bottom: 6px; }
+.achievement-desc { font-size: 12.5px; color: var(--ink-soft); line-height: 1.6; }
+.achievement-reward {
+  font-size: 13px; font-weight: 600; color: var(--jade-600);
+  margin: 12px 0 16px; padding: 5px 14px; border-radius: 999px;
+  background: rgba(var(--paper-rgb), 0.7);
+}
+.achievement-ok { min-width: 120px; }
+html[data-theme='cyber'] .achievement-mark {
+  color: var(--jade-300); background: rgba(var(--paper-rgb), 0.9);
+  border-color: rgba(var(--line-rgb), 0.35);
+}
+
+/* 常驻下一步目标入口：左上角，引导结束后出现 */
+.goal-card {
+  position: absolute; top: 64px; left: 18px; z-index: 4;
+  width: 248px; padding: 13px 15px 14px;
+  border-radius: var(--radius-lg);
+  animation: pop-in-place 0.35s ease both;
+}
+.goal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; letter-spacing: .08em; color: var(--ink-faint);
+  margin-bottom: 8px;
+}
+.goal-link {
+  border: 0; background: transparent; padding: 2px 0;
+  font-family: inherit; font-size: 11.5px; color: var(--jade-600);
+}
+.goal-link:hover { text-decoration: underline; }
+.goal-title { font-size: 14px; font-weight: 600; color: var(--jade-700); margin-bottom: 4px; }
+.goal-desc {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline;
+  font-size: 11.5px; line-height: 1.5; color: var(--ink-soft);
+}
+.goal-reward { font-size: 11px; font-weight: 600; color: var(--cinnabar); }
+.goal-bar {
+  height: 5px; border-radius: 3px; overflow: hidden;
+  background: rgba(var(--paper-rgb), 0.65); margin-top: 9px;
+}
+.goal-bar i {
+  display: block; height: 100%; border-radius: 3px;
+  background: linear-gradient(90deg, var(--jade-400), var(--jade-600));
+  transition: width .45s ease;
+}
+.goal-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 11px; padding-top: 9px;
+  border-top: 1px solid rgba(var(--line-rgb), 0.1);
+}
+.goal-count { font-size: 11px; color: var(--ink-faint); }
+.goal-btn { padding: 5px 10px; font-size: 11.5px; white-space: nowrap; }
+html[data-theme='cyber'] .goal-link,
+html[data-theme='cyber'] .goal-title { color: var(--jade-300); }
+
+/* 商店抽屉里的引导指路条：抽屉遮住引导卡时，直接告诉用户点哪里 */
+.guide-pointer {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 0 0 12px; padding: 9px 11px; border-radius: var(--radius-sm);
+  font-size: 12px; line-height: 1.5; color: var(--jade-700);
+  background: rgba(var(--paper-rgb), 0.7);
+  border: 1px solid rgba(var(--line-rgb), 0.16);
+}
+.guide-pointer-tag {
+  font-size: 10.5px; letter-spacing: .08em; padding: 2px 7px;
+  border-radius: 999px; color: #fff; background: var(--jade-500);
+}
+html[data-theme='cyber'] .guide-pointer { color: var(--jade-300); }
+html[data-theme='cyber'] .guide-pointer-tag { color: #04121f; }
+
+@media (max-width: 600px) {
+  .goal-card {
+    top: 58px; left: 10px; width: min(220px, calc(100% - 20px));
+    padding: 10px 12px 11px;
+  }
+  .goal-head { margin-bottom: 6px; }
+  .goal-title { font-size: 13px; }
+  .goal-desc { font-size: 11px; }
+  .goal-foot { margin-top: 8px; padding-top: 7px; }
+  .goal-count { font-size: 10.5px; }
+}
+
 /* 全屏退出按钮 */
 .exit-fs {
   position: absolute;

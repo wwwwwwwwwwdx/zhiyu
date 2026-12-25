@@ -6,7 +6,8 @@ import { ENVIRONMENT_CATALOG, DEFAULT_ENVIRONMENT } from '../../engine/balance/e
 import { TANK_SHAPE_CATALOG, DEFAULT_TANK_SHAPE } from '../../engine/balance/tankShapes';
 import { RARE_VARIANT_CATALOG } from '../../engine/biology/variants';
 import { fishTier, plantTier, CARD_TIERS, LIMITED_CARDS } from '../../engine/balance/cardTiers';
-import { ACHIEVEMENT_CATALOG } from '../../engine/progression/achievements';
+import { ACHIEVEMENT_CATALOG, type AchievementDef } from '../../engine/progression/achievements';
+import { newlyUnlocked, isAchievementEvent } from '../achievementPopup';
 import { PAID_PRODUCT_CATALOG } from '../../engine/balance/paidShop';
 import { MockPaymentGateway } from '../../payment/MockPaymentGateway';
 import { TIME_SCALE, LIMIT, MAX_OFFLINE_GAME_SECONDS } from '../../engine/balance/constants';
@@ -17,6 +18,8 @@ import { migratePersistedState } from '../../persistence/migrate';
 import type { Engine, Snapshot, CommandResult, PersistedState } from '../../engine/core/types';
 import { Renderer } from '../../render/Renderer';
 import GuideOverlay from '../components/GuideOverlay';
+import GoalCard from '../components/GoalCard';
+import type { GoalAction } from '../nextGoal';
 import { exportProceduralFishGLTF } from '../../render/proceduralTestAsset';
 import { CanvasRecorder, downloadBlob } from '../../render/CanvasRecorder';
 import { track } from '../analytics/tracker';
@@ -52,6 +55,9 @@ export default function TankPage() {
   const [eventLog, setEventLog] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [offlineEvents, setOfflineEvents] = useState<string[] | null>(null);
+  // 成就解锁弹窗队列：逐个展示，避免同时解锁多个时被盖住
+  const [achievementQueue, setAchievementQueue] = useState<AchievementDef[]>([]);
+  const prevAchievementsRef = useRef<string[]>([]);
   const [lightOn, setLightOn] = useState(true);
   const [fps, setFps] = useState(0);
   const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('high');
@@ -167,9 +173,37 @@ export default function TankPage() {
   function refreshSnapshot(): void {
     const engine = engineRef.current;
     if (!engine) return;
-    setSnapshot(engine.getSnapshot());
+    const next = engine.getSnapshot();
+    setSnapshot(next);
+
+    // 成就弹窗：对比前后已解锁差集。首轮 prev 为空时只记录基线，不弹历史成就。
+    const prev = prevAchievementsRef.current;
+    if (prev.length > 0) {
+      const fresh = newlyUnlocked(prev, next.achievement.unlocked, next.guideDone);
+      if (fresh.length > 0) setAchievementQueue((q) => [...q, ...fresh]);
+    }
+    prevAchievementsRef.current = [...next.achievement.unlocked];
+
+    // 引导期买下第一条鱼后自动收起商店抽屉，避免遮住下一步引导卡
+    if (!next.guideDone && next.fishes.length > 0 && panelRef.current === 'shop') {
+      setPanelBoth(null);
+    }
+
     const events = engine.drainEvents();
-    if (events.length > 0) setEventLog((prev) => [...events, ...prev].slice(0, 8));
+    // 成就事件已由弹窗展示，事件日志里不再重复
+    const visible = events.filter((e) => !isAchievementEvent(e));
+    if (visible.length > 0) setEventLog((prevLog) => [...visible, ...prevLog].slice(0, 8));
+  }
+
+  function runGoalAction(action: GoalAction): void {
+    if (action.kind === 'startCycling') {
+      run(() => engineRef.current!.startCycling());
+      return;
+    }
+    if (action.kind === 'openPanel') {
+      if (action.tab) setShopTab(action.tab);
+      setPanelBoth(action.panel);
+    }
   }
 
   // 切换放置环境：引擎记录（影响光照/爆藻），渲染层更新背景
@@ -451,6 +485,11 @@ export default function TankPage() {
         />
       )}
 
+      {/* 常驻下一步目标入口：引导结束后出现，弹窗/离线报告期间暂避让 */}
+      {!isFullscreen && snapshot?.guideDone && achievementQueue.length === 0 && !offlineEvents && (
+        <GoalCard snapshot={snapshot} onAction={runGoalAction} />
+      )}
+
       {/* 离线回归摘要 */}
       {offlineEvents && (
         <div className="offline-card glass">
@@ -461,6 +500,23 @@ export default function TankPage() {
           <button className="btn btn-primary" style={{ marginTop: 10 }} onClick={() => setOfflineEvents(null)}>
             知道了
           </button>
+        </div>
+      )}
+
+      {/* 成就解锁弹窗：逐个展示，居中偏上，不遮挡底部操作坞 */}
+      {achievementQueue.length > 0 && (
+        <div className="achievement-pop glass" role="status">
+          <div className="achievement-mark" aria-hidden="true">✦</div>
+          <div className="achievement-body">
+            <div className="achievement-label">成就解锁</div>
+            <div className="achievement-name">{achievementQueue[0].name}</div>
+            <div className="achievement-desc">{achievementQueue[0].description}</div>
+            <div className="achievement-reward">+{achievementQueue[0].rewardCoins} 金币</div>
+          </div>
+          <button
+            className="btn btn-primary achievement-ok"
+            onClick={() => setAchievementQueue((q) => q.slice(1))}
+          >收下</button>
         </div>
       )}
 
@@ -509,6 +565,13 @@ export default function TankPage() {
               <h2>逛一逛</h2>
               <button className="btn btn-ghost" onClick={() => setPanelBoth(null)}>✕</button>
             </div>
+            {/* 引导指路：抽屉盖住引导卡时，在商店里直接告诉用户该点哪里 */}
+            {snapshot && !snapshot.guideDone && snapshot.nitrogenEstablished && snapshot.fishes.length === 0 && (
+              <div className="guide-pointer">
+                <span className="guide-pointer-tag">引导指路</span>
+                在「小鱼」里挑一条，点「带回家」即可继续
+              </div>
+            )}
             <div className="tabs">
               <button className={shopTab === 'fish' ? 'tab active' : 'tab'} onClick={() => setShopTab('fish')}>小鱼</button>
               <button className={shopTab === 'plant' ? 'tab active' : 'tab'} onClick={() => setShopTab('plant')}>水草</button>
